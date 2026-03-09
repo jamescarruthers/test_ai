@@ -63,6 +63,55 @@ canvas#game-canvas {
   border: 2px solid #0f3460;
   border-radius: 4px;
   background: #0a0a1a;
+  transition: border-color 0.3s;
+}
+
+canvas#game-canvas.shake {
+  animation: shake 0.3s ease-out;
+}
+
+@keyframes shake {
+  0%, 100% { transform: translate(0, 0); }
+  10% { transform: translate(-3px, 2px); }
+  20% { transform: translate(4px, -2px); }
+  30% { transform: translate(-2px, 3px); }
+  40% { transform: translate(3px, -1px); }
+  50% { transform: translate(-1px, 2px); }
+  60% { transform: translate(2px, -2px); }
+  70% { transform: translate(-3px, 1px); }
+  80% { transform: translate(1px, -1px); }
+  90% { transform: translate(-1px, 2px); }
+}
+
+.level-flash {
+  animation: levelFlash 0.6s ease-out;
+}
+
+@keyframes levelFlash {
+  0% { color: #fff; text-shadow: 0 0 20px #e94560, 0 0 40px #e94560; transform: scale(1.5); }
+  100% { color: #e94560; text-shadow: none; transform: scale(1); }
+}
+
+#music-toggle {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  background: #16213e;
+  border: 2px solid #0f3460;
+  border-radius: 8px;
+  color: #e0e0e0;
+  font-size: 20px;
+  width: 40px;
+  height: 40px;
+  cursor: pointer;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#music-toggle:hover {
+  background: #0f3460;
 }
 
 .controls {
@@ -154,6 +203,8 @@ canvas#game-canvas {
 </head>
 <body>
 
+<button id="music-toggle" title="Toggle Music">&#9835;</button>
+
 <div id="overlay">
   <div id="overlay-content">
     <h1>TETRIS</h1>
@@ -202,6 +253,275 @@ canvas#game-canvas {
 </div>
 
 <script>
+// ==================== AUDIO SYSTEM ====================
+const AudioEngine = (() => {
+  let ctx;
+  let musicGain, sfxGain, masterGain;
+  let musicEnabled = true;
+  let musicPlaying = false;
+  let musicInterval = null;
+  let musicStep = 0;
+
+  function init() {
+    if (ctx) return;
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = ctx.createGain();
+    masterGain.gain.value = 0.5;
+    masterGain.connect(ctx.destination);
+    sfxGain = ctx.createGain();
+    sfxGain.gain.value = 0.4;
+    sfxGain.connect(masterGain);
+    musicGain = ctx.createGain();
+    musicGain.gain.value = 0.25;
+    musicGain.connect(masterGain);
+  }
+
+  function playTone(freq, duration, type = 'square', gain = sfxGain, detune = 0) {
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    osc.detune.value = detune;
+    g.gain.setValueAtTime(0.3, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+    osc.connect(g);
+    g.connect(gain);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + duration);
+  }
+
+  function move() {
+    init();
+    playTone(220, 0.05, 'square');
+  }
+
+  function rotate() {
+    init();
+    playTone(440, 0.08, 'square');
+    playTone(550, 0.08, 'sine');
+  }
+
+  function drop() {
+    init();
+    playTone(110, 0.15, 'sawtooth');
+    playTone(80, 0.2, 'square');
+  }
+
+  function lock() {
+    init();
+    playTone(160, 0.1, 'triangle');
+  }
+
+  function lineClear(count) {
+    init();
+    const base = 523;
+    for (let i = 0; i < count; i++) {
+      setTimeout(() => {
+        playTone(base * (1 + i * 0.25), 0.2, 'square');
+        playTone(base * (1 + i * 0.25) * 1.5, 0.15, 'sine');
+      }, i * 80);
+    }
+    // Bonus sparkle for tetris (4 lines)
+    if (count === 4) {
+      setTimeout(() => {
+        for (let i = 0; i < 6; i++) {
+          setTimeout(() => playTone(800 + i * 200, 0.12, 'sine'), i * 40);
+        }
+      }, count * 80);
+    }
+  }
+
+  function levelUp() {
+    init();
+    const notes = [523, 659, 784, 1047];
+    notes.forEach((n, i) => {
+      setTimeout(() => {
+        playTone(n, 0.2, 'square');
+        playTone(n * 0.5, 0.2, 'triangle');
+      }, i * 100);
+    });
+  }
+
+  function gameOver() {
+    init();
+    stopMusic();
+    const notes = [400, 350, 300, 250, 200, 150];
+    notes.forEach((n, i) => {
+      setTimeout(() => playTone(n, 0.3, 'sawtooth'), i * 150);
+    });
+  }
+
+  // Background music - simple chiptune loop
+  const melody = [
+    // Korobeiniki-inspired melody (Tetris theme)
+    659, 494, 523, 587, 523, 494, 440, 440, 523, 659, 587, 523,
+    494, 494, 523, 587, 659, 523, 440, 440, 0,
+    587, 698, 880, 784, 698, 659, 523, 659, 587, 523,
+    494, 494, 523, 587, 659, 523, 440, 440, 0,
+  ];
+
+  const bass = [
+    165, 0, 131, 0, 147, 0, 131, 0, 110, 0, 131, 0, 147, 0, 131, 0,
+    165, 0, 131, 0, 110, 0, 110, 0, 0, 0,
+    147, 0, 175, 0, 220, 0, 196, 0, 175, 0, 165, 0, 131, 0, 165, 0, 147, 0, 131, 0,
+    123, 0, 131, 0, 147, 0, 165, 0, 131, 0, 110, 0, 110, 0, 0, 0,
+  ];
+
+  function startMusic() {
+    if (!ctx || !musicEnabled) return;
+    if (musicPlaying) return;
+    musicPlaying = true;
+    musicStep = 0;
+    musicInterval = setInterval(() => {
+      if (!musicEnabled) { stopMusic(); return; }
+      const note = melody[musicStep % melody.length];
+      const bassNote = bass[musicStep % bass.length];
+      if (note > 0) {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.value = note;
+        g.gain.setValueAtTime(0.15, ctx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
+        osc.connect(g);
+        g.connect(musicGain);
+        osc.start(ctx.currentTime);
+        osc.stop(ctx.currentTime + 0.15);
+      }
+      if (bassNote > 0) {
+        const osc2 = ctx.createOscillator();
+        const g2 = ctx.createGain();
+        osc2.type = 'triangle';
+        osc2.frequency.value = bassNote;
+        g2.gain.setValueAtTime(0.12, ctx.currentTime);
+        g2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
+        osc2.connect(g2);
+        g2.connect(musicGain);
+        osc2.start(ctx.currentTime);
+        osc2.stop(ctx.currentTime + 0.15);
+      }
+      musicStep++;
+    }, 160);
+  }
+
+  function stopMusic() {
+    if (musicInterval) { clearInterval(musicInterval); musicInterval = null; }
+    musicPlaying = false;
+  }
+
+  function toggleMusic() {
+    musicEnabled = !musicEnabled;
+    if (musicEnabled && gameState === 'playing') startMusic();
+    else stopMusic();
+    return musicEnabled;
+  }
+
+  return { init, move, rotate, drop, lock, lineClear, levelUp, gameOver, startMusic, stopMusic, toggleMusic, get musicEnabled() { return musicEnabled; } };
+})();
+
+// Music toggle button
+document.getElementById('music-toggle').addEventListener('click', () => {
+  AudioEngine.init();
+  const on = AudioEngine.toggleMusic();
+  document.getElementById('music-toggle').textContent = on ? '\u266B' : '\u2716';
+});
+
+// ==================== PARTICLE SYSTEM ====================
+const particles = [];
+
+function spawnParticles(x, y, color, count = 10) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x: x,
+      y: y,
+      vx: (Math.random() - 0.5) * 8,
+      vy: (Math.random() - 0.5) * 8 - 2,
+      life: 1.0,
+      decay: 0.02 + Math.random() * 0.03,
+      size: 2 + Math.random() * 4,
+      color: color,
+    });
+  }
+}
+
+function spawnLineClearParticles(row) {
+  for (let c = 0; c < COLS; c++) {
+    const color = COLORS[board[row][c]] || '#e94560';
+    spawnParticles(c * BLOCK + BLOCK / 2, row * BLOCK + BLOCK / 2, color, 5);
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.15; // gravity
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawParticles(context) {
+  for (const p of particles) {
+    context.save();
+    context.globalAlpha = p.life;
+    context.fillStyle = p.color;
+    context.shadowColor = p.color;
+    context.shadowBlur = 8;
+    context.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    context.restore();
+  }
+}
+
+// ==================== SCREEN EFFECTS ====================
+let screenShake = 0;
+let flashRows = []; // {row, alpha} for line clear flash
+let glowIntensity = 0;
+
+function triggerScreenShake(intensity = 5) {
+  canvas.classList.add('shake');
+  setTimeout(() => canvas.classList.remove('shake'), 300);
+}
+
+function triggerLineClearFlash(rows) {
+  rows.forEach(r => flashRows.push({ row: r, alpha: 1.0 }));
+}
+
+function updateFlashRows() {
+  for (let i = flashRows.length - 1; i >= 0; i--) {
+    flashRows[i].alpha -= 0.05;
+    if (flashRows[i].alpha <= 0) flashRows.splice(i, 1);
+  }
+}
+
+function drawFlashRows(context) {
+  for (const f of flashRows) {
+    context.save();
+    context.globalAlpha = f.alpha;
+    context.fillStyle = '#fff';
+    context.fillRect(0, f.row * BLOCK, COLS * BLOCK, BLOCK);
+    context.restore();
+  }
+}
+
+// Glow effect around active piece
+function drawPieceGlow(context, px, py, p, color) {
+  context.save();
+  context.shadowColor = color;
+  context.shadowBlur = 12 + Math.sin(Date.now() / 200) * 4;
+  for (let r = 0; r < p.length; r++)
+    for (let c = 0; c < p[r].length; c++)
+      if (p[r][c]) {
+        context.fillStyle = color;
+        context.globalAlpha = 0.3;
+        context.fillRect((px + c) * BLOCK + 1, (py + r) * BLOCK + 1, BLOCK - 2, BLOCK - 2);
+      }
+  context.restore();
+}
+
+// ==================== GAME CODE ====================
 const COLS = 10;
 const ROWS = 20;
 const BLOCK = 30;
@@ -289,21 +609,45 @@ function merge(board, p, pos) {
 
 function clearLines() {
   let cleared = 0;
+  const clearedRows = [];
   for (let r = ROWS - 1; r >= 0; r--) {
     if (board[r].every(c => c !== 0)) {
-      board.splice(r, 1);
-      board.unshift(new Array(COLS).fill(0));
-      cleared++;
-      r++; // recheck this row
+      clearedRows.push(r);
     }
   }
-  if (cleared > 0) {
+  if (clearedRows.length > 0) {
+    // Spawn particles and flash before removing rows
+    clearedRows.forEach(r => {
+      spawnLineClearParticles(r);
+      triggerLineClearFlash([r]);
+    });
+    AudioEngine.lineClear(clearedRows.length);
+    if (clearedRows.length >= 4) triggerScreenShake(8);
+
+    // Remove rows
+    for (let r = ROWS - 1; r >= 0; r--) {
+      if (board[r].every(c => c !== 0)) {
+        board.splice(r, 1);
+        board.unshift(new Array(COLS).fill(0));
+        cleared++;
+        r++;
+      }
+    }
+
+    const oldLevel = level;
     const points = [0, 100, 300, 500, 800];
     score += (points[cleared] || 800) * level;
     lines += cleared;
     level = Math.floor(lines / 10) + 1;
     dropInterval = Math.max(50, 1000 - (level - 1) * 80);
     updateUI();
+
+    if (level > oldLevel) {
+      AudioEngine.levelUp();
+      const levelEl = document.getElementById('level');
+      levelEl.classList.add('level-flash');
+      setTimeout(() => levelEl.classList.remove('level-flash'), 600);
+    }
   }
 }
 
@@ -331,14 +675,26 @@ function tryRotate() {
 }
 
 function hardDrop() {
+  AudioEngine.drop();
+  triggerScreenShake(4);
   while (!collides(board, piece, {x: piecePos.x, y: piecePos.y + 1})) {
     piecePos.y++;
     score += 2;
+  }
+  // Spawn impact particles at landing position
+  for (let c = 0; c < piece[0].length; c++) {
+    for (let r = piece.length - 1; r >= 0; r--) {
+      if (piece[r][c]) {
+        spawnParticles((piecePos.x + c) * BLOCK + BLOCK / 2, (piecePos.y + r) * BLOCK + BLOCK, COLORS[piece[r][c]], 3);
+        break;
+      }
+    }
   }
   lockPiece();
 }
 
 function lockPiece() {
+  AudioEngine.lock();
   merge(board, piece, piecePos);
   clearLines();
   piece = nextPiece;
@@ -346,6 +702,7 @@ function lockPiece() {
   piecePos = {x: Math.floor((COLS - piece[0].length) / 2), y: 0};
   if (collides(board, piece, piecePos)) {
     gameState = 'over';
+    AudioEngine.gameOver();
     showOverlay('GAME OVER', `Score: ${score}`, 'Press any key to restart');
   }
   drawNext();
@@ -390,11 +747,21 @@ function draw() {
         ctx.fillRect((piecePos.x + c) * BLOCK + 1, (gy + r) * BLOCK + 1, BLOCK - 2, BLOCK - 2);
       }
 
+  // Current piece glow
+  const pieceColor = COLORS[piece.flat().find(v => v > 0)] || '#fff';
+  drawPieceGlow(ctx, piecePos.x, piecePos.y, piece, pieceColor);
+
   // Current piece
   for (let r = 0; r < piece.length; r++)
     for (let c = 0; c < piece[r].length; c++)
       if (piece[r][c])
         drawBlock(ctx, piecePos.x + c, piecePos.y + r, COLORS[piece[r][c]]);
+
+  // Line clear flash overlay
+  drawFlashRows(ctx);
+
+  // Particles on top
+  drawParticles(ctx);
 }
 
 function drawNext() {
@@ -434,17 +801,23 @@ function gameLoop(time = 0) {
       lockPiece();
     }
   }
+  updateParticles();
+  updateFlashRows();
   draw();
   animFrame = requestAnimationFrame(gameLoop);
 }
 
 function startGame() {
+  AudioEngine.init();
   resetGame();
+  particles.length = 0;
+  flashRows.length = 0;
   drawNext();
   hideOverlay();
   gameState = 'playing';
   lastTime = 0;
   dropTimer = 0;
+  AudioEngine.startMusic();
   animFrame = requestAnimationFrame(gameLoop);
 }
 
@@ -457,6 +830,7 @@ document.addEventListener('keydown', e => {
   if (gameState === 'paused' && e.key.toLowerCase() === 'p') {
     hideOverlay();
     gameState = 'playing';
+    AudioEngine.startMusic();
     lastTime = performance.now();
     animFrame = requestAnimationFrame(gameLoop);
     return;
@@ -465,15 +839,16 @@ document.addEventListener('keydown', e => {
 
   switch (e.key) {
     case 'ArrowLeft':
-      if (!collides(board, piece, {x: piecePos.x - 1, y: piecePos.y})) piecePos.x--;
+      if (!collides(board, piece, {x: piecePos.x - 1, y: piecePos.y})) { piecePos.x--; AudioEngine.move(); }
       break;
     case 'ArrowRight':
-      if (!collides(board, piece, {x: piecePos.x + 1, y: piecePos.y})) piecePos.x++;
+      if (!collides(board, piece, {x: piecePos.x + 1, y: piecePos.y})) { piecePos.x++; AudioEngine.move(); }
       break;
     case 'ArrowDown':
       if (!collides(board, piece, {x: piecePos.x, y: piecePos.y + 1})) {
         piecePos.y++;
         score += 1;
+        AudioEngine.move();
         updateUI();
       }
       break;
@@ -481,6 +856,7 @@ document.addEventListener('keydown', e => {
     case 'z':
     case 'Z':
       tryRotate();
+      AudioEngine.rotate();
       break;
     case ' ':
       hardDrop();
@@ -488,6 +864,7 @@ document.addEventListener('keydown', e => {
     case 'p':
     case 'P':
       gameState = 'paused';
+      AudioEngine.stopMusic();
       cancelAnimationFrame(animFrame);
       showOverlay('PAUSED', null, 'Press P to resume');
       break;
@@ -502,10 +879,10 @@ document.querySelectorAll('.touch-btn').forEach(btn => {
     if (gameState === 'start' || gameState === 'over') { startGame(); return; }
     if (gameState !== 'playing') return;
     const action = btn.dataset.action;
-    if (action === 'left' && !collides(board, piece, {x: piecePos.x - 1, y: piecePos.y})) piecePos.x--;
-    if (action === 'right' && !collides(board, piece, {x: piecePos.x + 1, y: piecePos.y})) piecePos.x++;
-    if (action === 'down' && !collides(board, piece, {x: piecePos.x, y: piecePos.y + 1})) { piecePos.y++; score += 1; updateUI(); }
-    if (action === 'rotate') tryRotate();
+    if (action === 'left' && !collides(board, piece, {x: piecePos.x - 1, y: piecePos.y})) { piecePos.x--; AudioEngine.move(); }
+    if (action === 'right' && !collides(board, piece, {x: piecePos.x + 1, y: piecePos.y})) { piecePos.x++; AudioEngine.move(); }
+    if (action === 'down' && !collides(board, piece, {x: piecePos.x, y: piecePos.y + 1})) { piecePos.y++; score += 1; AudioEngine.move(); updateUI(); }
+    if (action === 'rotate') { tryRotate(); AudioEngine.rotate(); }
     if (action === 'drop') hardDrop();
   });
 });
@@ -516,6 +893,7 @@ overlay.addEventListener('click', () => {
   if (gameState === 'paused') {
     hideOverlay();
     gameState = 'playing';
+    AudioEngine.startMusic();
     lastTime = performance.now();
     animFrame = requestAnimationFrame(gameLoop);
   }
